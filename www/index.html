@@ -198,6 +198,9 @@ input{font:inherit;color:var(--ink);background:var(--paper);border:2px solid var
 .avdlg .btns .ok{background:var(--orange);color:#fff}
 .avdlg .btns .left{margin-right:auto;color:var(--red)}
 body.darkmap .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.85) contrast(.92)}
+.retrotile{image-rendering:pixelated}
+body.darkmap.retromap .leaflet-tile-pane{filter:brightness(.62) saturate(1.15) hue-rotate(-10deg)}
+.ver{font-size:13px;color:#9FB6C6;margin:4px 0 0;letter-spacing:.5px}
 body.lowpower .wave i,body.lowpower #ptt.live,body.lowpower .mk.talking .dot{animation:none!important}
 /* ---- phase 4: cooler chrome ---- */
 .stripe{height:6px;border-radius:3px;background:var(--stripes);margin:-16px 0 26px;box-shadow:0 0 18px #2BC4C955}
@@ -408,7 +411,7 @@ body.hasnav .nearby{top:calc(env(safe-area-inset-top,0px) + 170px)}
   <div class="join-card">
     <div class="brand">
       <img src="logo.png" alt="QC Minivan Owners logo" width="96" height="117">
-      <h1>QC Minivan Owners</h1>
+      <div><h1>QC Minivan Owners</h1><p class="ver" id="ver"></p></div>
     </div>
     <p class="tag">Plan the convoy route together, see where everyone is, and talk to the whole group with one button.</p>
     <div class="stripe" aria-hidden="true"></div>
@@ -708,7 +711,7 @@ const randCode = () => Array.from({length:6}, () => CODE_CH[Math.random() * CODE
 
 let db, R, uid, me = {}, offset = 0, startKey;
 let members = {}, routes = {}, pins = {}, floor = null;
-let map, baseStreets, baseTopo, topoOn = false, myPos = null, myAcc = null, firstFix = true;
+let map, baseStreets, baseTopo, baseRetro, myPos = null, myAcc = null, firstFix = true;
 const memberMarkers = {}, routeLayers = {}, pinMarkers = {};
 const now = () => Date.now() + offset;
 
@@ -980,6 +983,125 @@ $('#cacheClear').onclick = async () => {
   tilesFromPhone = tilesFromNet = 0; renderCache(); toast('Saved map tiles cleared');
 };
 
+/* ---------- Retro RPG map: the real streets, water and buildings redrawn as 16-bit overworld pixel tiles ---------- */
+const RETRO_SRC = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}.png';
+const rgbOf = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+const RP = (o => { const m = v => typeof v === 'string' ? rgbOf(v) : v.map(m); const r = {}; for (const k in o) r[k] = m(o[k]); return r; })({
+  land: ['#9CDA6C', '#8ACB5C'], grass: ['#62BC46', '#469A34', '#86D864'], flower: ['#FAFAF4', '#F25A5A', '#F6D63A'],
+  tree: ['#000000', '#1C4220', '#2C7432', '#4CA846', '#8CDC6C'],
+  water: ['#38B0E8', '#6CD2F6', '#F4FCFF', '#A8E6F8'],
+  dirt: ['#E8C878', '#D2AC5A', '#946C3A'], pave: ['#D8D2C4', '#BDB5A3', '#7A705F', '#ECE8DE'],
+  wall: ['#F6EED6', '#4E70A8', '#6A4428'], line: '#22262A',
+  roofs: [['#E24A3A', '#A82A20', '#F88A72'], ['#3C6EE0', '#2448A8', '#7EA6FA']],
+  gym: ['#F08C2C', '#B05A12', '#FFC070']
+});
+const TREE = ['..1111..', '.144331.', '14443331', '14433331', '13333321', '12333221', '.122221.', '..1111..'];
+const hsh = (x, y, s) => { let h = Math.imul(x ^ Math.imul(s + 1, 0x9E3779B1), 0x85EBCA6B) ^ Math.imul(y + 0x632BE5AB, 0xC2B2AE35); h ^= h >>> 15; h = Math.imul(h, 0x27D4EB2F); h ^= h >>> 13; return (h >>> 0) / 4294967296; };
+/* source pixel → 0 land, 1 park/grass, 3 water, 4 road (yellow/casing), 5 road (white) or footpath, 6 building */
+function retroPx(r, g, b){
+  if (b - r >= 15 && b >= g - 3) return 3;
+  if (g - r >= 6 && g - b >= 10) return 1;
+  if (r >= 248 && r - b >= 30 && g >= 205) return 4;
+  if (r >= 251 && g >= 251 && b >= 249) return 5;
+  if (r >= 212 && r <= 247 && r - b >= 12 && r - b <= 45 && g - b >= 4) return 6;
+  if (r >= 195 && r <= 226 && Math.max(r, g, b) - Math.min(r, g, b) <= 8) return 5;
+  return 0;
+}
+/* cell classes: 0 land, 1 grass, 3 water, 4 paved road, 5 dirt path, 6 building */
+function retroPaint(cv, img, coords){
+  const N = 64, ctx = cv.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, 256, 256);
+  const src = ctx.getImageData(0, 0, 256, 256).data, cls = new Uint8Array(N * N);
+  for (let cy = 0; cy < N; cy++) for (let cx = 0; cx < N; cx++) {
+    const v = [0, 0, 0, 0, 0, 0, 0]; let major = 0;
+    for (let sy = 0; sy < 4; sy++) for (let sx = 0; sx < 4; sx++) {
+      const i = ((cy * 4 + sy) * 256 + cx * 4 + sx) * 4, r = src[i], g = src[i + 1], b = src[i + 2];
+      v[retroPx(r, g, b)]++;
+      if (r >= 250 && b <= 225 && (g >= 248 || b <= 175)) major++;
+    }
+    let c;
+    if (v[4] + v[5] >= 3) c = major >= 2 ? 4 : 5;
+    else { c = 0; let best = v[0]; for (const k of [1, 3, 6]) if (v[k] > best) { best = v[k]; c = k; } }
+    cls[cy * N + cx] = c;
+  }
+  const at = (cx, cy, c) => (cx < 0 || cy < 0 || cx >= N || cy >= N) ? c : cls[cy * N + cx];
+  const isRoad = c => c === 4 || c === 5;
+  const ox = coords.x * N, oy = coords.y * N;
+  /* buildings: group touching cells so each house gets one roof color */
+  const comp = new Int32Array(N * N).fill(-1), roof = [];
+  for (let i = 0; i < N * N; i++) {
+    if (cls[i] !== 6 || comp[i] >= 0) continue;
+    const id = roof.length, st = [i]; let size = 0, mx = 1e9, my = 1e9; comp[i] = id;
+    while (st.length) {
+      const j = st.pop(), x = j % N, y = (j / N) | 0; size++; if (y < my || (y === my && x < mx)) { my = y; mx = x; }
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx, ny = y + dy, k = ny * N + nx;
+        if (nx >= 0 && ny >= 0 && nx < N && ny < N && cls[k] === 6 && comp[k] < 0) { comp[k] = id; st.push(k); }
+      }
+    }
+    roof.push(size >= 220 ? RP.gym : RP.roofs[(hsh(ox + mx, oy + my, 7) * RP.roofs.length) | 0]);
+  }
+  /* trees: 2x2-cell blocks deep inside green areas */
+  const tree = new Uint8Array(32 * 32);
+  for (let by = 0; by < 32; by++) for (let bx = 0; bx < 32; bx++) {
+    let ok = true;
+    for (let y = by * 2 - 1; y <= by * 2 + 2 && ok; y++) for (let x = bx * 2 - 1; x <= bx * 2 + 2; x++) if (at(x, y, 1) !== 1) { ok = false; break; }
+    if (ok && hsh(ox / 2 + bx, oy / 2 + by, 1) < 0.92) tree[by * 32 + bx] = 1;
+  }
+  const out = ctx.createImageData(256, 256), d = out.data, line = RP.line;
+  for (let py = 0; py < 256; py++) for (let px = 0; px < 256; px++) {
+    const cx = px >> 2, cy = py >> 2, sx = px & 3, sy = py & 3, c = cls[cy * N + cx];
+    const gx = ox + cx, gy = oy + cy, gpx = coords.x * 256 + px, gpy = coords.y * 256 + py;
+    let col = RP.land[0];
+    if (c === 1) {
+      const tb = tree[(cy >> 1) * 32 + (cx >> 1)];
+      const t = tb ? TREE[(cy & 1) * 4 + sy][(cx & 1) * 4 + sx] : '.';
+      if (t !== '.') col = RP.tree[+t];
+      else if (hsh(gx, gy, 2) < 0.4 && ((sy === 2 && (sx === 0 || sx === 2)) || (sy === 3 && sx === 1))) col = RP.grass[1];
+      else if (sx === 3 && sy === 0 && hsh(gx, gy, 3) < 0.3) col = RP.grass[2];
+      else col = RP.grass[0];
+    } else if (c === 3) {
+      const up = at(cx, cy - 1, 3) !== 3, dn = at(cx, cy + 1, 3) !== 3, lf = at(cx - 1, cy, 3) !== 3, rt = at(cx + 1, cy, 3) !== 3;
+      if ((up && sy === 0) || (dn && sy === 3) || (lf && sx === 0) || (rt && sx === 3)) col = RP.water[2];
+      else if ((up && sy === 1) || (dn && sy === 2) || (lf && sx === 1) || (rt && sx === 2)) col = RP.water[3];
+      else if ((gpy & 7) === 3 && (gpx & 7) >= 2 && (gpx & 7) <= 4 && hsh(gpx >> 3, gpy >> 3, 4) < 0.45) col = RP.water[1];
+      else col = RP.water[0];
+    } else if (c === 4 || c === 5) {
+      const p = c === 4 ? RP.pave : RP.dirt;
+      const edge = (!isRoad(at(cx, cy - 1, c)) && sy === 0) || (!isRoad(at(cx, cy + 1, c)) && sy === 3) || (!isRoad(at(cx - 1, cy, c)) && sx === 0) || (!isRoad(at(cx + 1, cy, c)) && sx === 3);
+      if (edge) col = p[2];
+      else if (c === 4) col = ((gpx & 7) === 0 || (gpy & 7) === 0) ? p[1] : ((gpx & 7) === 1 && (gpy & 7) === 1) ? p[3] : p[0];
+      else col = hsh(gpx, gpy, 5) < 0.09 ? p[1] : p[0];
+    } else if (c === 6) {
+      const R2 = roof[comp[cy * N + cx]], up = at(cx, cy - 1, 6) !== 6, dn = at(cx, cy + 1, 6) !== 6, lf = at(cx - 1, cy, 6) !== 6, rt = at(cx + 1, cy, 6) !== 6;
+      if ((up && sy === 0) || (dn && sy === 3) || (lf && sx === 0) || (rt && sx === 3)) col = line;
+      else if (dn) col = (sy <= 2 && (sx === 1 || sx === 2) && hsh(gx, gy, 6) < 0.22) ? RP.wall[2] : RP.wall[0];
+      else if (at(cx, cy + 2, 6) !== 6 && at(cx, cy - 1, 6) === 6 && at(cx, cy - 2, 6) === 6) col = ((sy === 1 || sy === 2) && (sx === 1 || sx === 2) && hsh(gx, gy, 10) < 0.6) ? RP.wall[1] : RP.wall[0];
+      else if (up && sy === 1) col = R2[2];
+      else col = sy === 3 ? R2[1] : R2[0];
+    } else {
+      const fl = hsh(gx, gy, 8);
+      if (fl < 0.035 && sx === 1 && sy === 1) col = RP.flower[fl < 0.017 ? 0 : 1];
+      else if (fl < 0.035 && sx === 2 && sy === 1) col = RP.flower[2];
+      else col = hsh(gpx >> 1, gpy >> 1, 9) < 0.07 ? RP.land[1] : RP.land[0];
+    }
+    const i = (py * 256 + px) * 4; d[i] = col[0]; d[i + 1] = col[1]; d[i + 2] = col[2]; d[i + 3] = 255;
+  }
+  ctx.putImageData(out, 0, 0);
+}
+const RetroTiles = L.TileLayer.extend({
+  createTile(coords, done){
+    const cv = document.createElement('canvas'); cv.width = cv.height = 256; cv.className = 'retrotile';
+    loadTile(this.getTileUrl(coords)).then(src => {
+      const img = new Image();
+      img.onload = () => { try { retroPaint(cv, img, coords); } catch { cv.getContext('2d').drawImage(img, 0, 0); } URL.revokeObjectURL(src); done(null, cv); };
+      img.onerror = e => done(e, cv);
+      img.src = src;
+    }, e => done(e, cv));
+    return cv;
+  }
+});
+
 /* ---------- map ---------- */
 function initMap(){
   if (map) return;
@@ -990,11 +1112,17 @@ function initMap(){
   map.on('contextmenu', e => { if (!draw) dropPin(e.latlng); });
   $('#btnMe').onclick = () => myPos ? map.setView(myPos, Math.max(map.getZoom(), 16)) : toast('Waiting for your GPS fix');
   $('#btnGroup').onclick = fitGroup;
-  $('#btnLayer').onclick = () => {
-    topoOn = !topoOn;
-    if (topoOn) { map.removeLayer(baseStreets); baseTopo.addTo(map); } else { map.removeLayer(baseTopo); baseStreets.addTo(map); }
-    $('#btnLayer').textContent = topoOn ? 'Street' : 'Topo';
+  baseRetro = new RetroTiles(RETRO_SRC, { subdomains: 'abc', maxNativeZoom: 18, maxZoom: 19, attribution: '© OpenStreetMap contributors © CARTO' });
+  const STY = [baseStreets, baseTopo, baseRetro], STN = ['Street', 'Topo', 'Retro'];
+  let sty = Math.max(0, STN.indexOf(store.get('mapStyle', 'Street')));
+  const setSty = i => {
+    STY.forEach(l => { if (map.hasLayer(l)) map.removeLayer(l); });
+    sty = i; STY[i].addTo(map); store.set('mapStyle', STN[i]);
+    document.body.classList.toggle('retromap', i === 2);
+    $('#btnLayer').textContent = STN[(i + 1) % 3];
   };
+  setSty(sty);
+  $('#btnLayer').onclick = () => setSty((sty + 1) % 3);
 }
 function fitGroup(){
   const pts = Object.values(members).filter(m => m.lat != null).map(m => [m.lat, m.lng]);
@@ -2896,6 +3024,8 @@ $('#qrCopy').onclick = async () => {
 };
 
 /* ---------- boot ---------- */
+const VERSION = '1.8.0';
+$('#ver').textContent = 'v' + VERSION;
 setTimeout(() => { const sp = $('#splash'); if (sp) { sp.classList.add('gone'); setTimeout(() => sp.remove(), 500); } }, 1300);
 setupJoin();
 const CFG = window.FIREBASE_CONFIG;
