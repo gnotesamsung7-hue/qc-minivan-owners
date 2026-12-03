@@ -76,6 +76,19 @@ The launcher icon is built from `icons/` (generated from the club logo). To chan
 - **Record a sound** in the Sound library: up to 6 seconds, then use it for any alert (up to 10 of your own sounds).
 - Recordings and sound effects play while the app is open. With the screen off, the phone's voice (text-to-speech) still speaks directions and alerts.
 
+## Retro RPG map
+
+- The map style button (top right) now cycles **Street → Topo → Retro**. Retro redraws the real map as 16-bit handheld-RPG pixel tiles: grass, tree clusters in parks, turquoise water with white foam, sandy side streets, paved main roads, and red- and blue-roofed houses (big buildings such as malls get an orange "gym" roof). The app remembers the style you picked.
+- Retro uses label-free CARTO "Voyager" tiles (© OpenStreetMap contributors © CARTO) as its source, so street names and pins from the base map are gone; the app's own members, routes and pins stay on top. CARTO's free basemaps are meant for non-commercial use with attribution, which fits a club app.
+- With Dark map on, Retro switches to a dimmer dusk palette instead of inverting colors.
+- Looks best zoomed in (street level); zoomed far out it turns into a green-and-blue mosaic.
+
+## Removing a member
+
+- Whoever taps **Start a new group** becomes the group's **Organizer** (shown with an orange tag in the Team list).
+- The organizer sees **Remove** next to every other member. Removing someone takes them off everyone's map and list, their app shows "You were removed from this group" and stops sharing, and they can't rejoin with the same code.
+- Groups started before version 1.8.1 have no organizer; start a new group to use this.
+
 ## Known limits
 
 - Push-to-talk needs the app open on screen. Hearing others while the app is in the background usually works but is not guaranteed on every phone.
